@@ -26,6 +26,7 @@ export interface Observation {
   missingTokens: number
   unmatchedBytes: number
   overflowed: boolean
+  invalid: boolean
   complete: boolean
   content: string
 }
@@ -91,7 +92,7 @@ export class ProbabilitySeries {
   finish(policy: DetectionPolicy): Observation {
     const segments = this.segments.map(segment => ({ channel: segment.channel, bytes: Buffer.concat(segment.chunks) }))
     const result: Observation = { candidates: [], visibleTokens: 0, unattributedTokens: 0, missingTokens: 0,
-      unmatchedBytes: 0, overflowed: this.overflowed, complete: false,
+      unmatchedBytes: 0, overflowed: this.overflowed, invalid: this.invalid, complete: false,
       content: segments.filter(segment => segment.channel === 'content').map(segment => segment.bytes.toString('utf8')).join('') }
     let index = 0
     let offset = 0
