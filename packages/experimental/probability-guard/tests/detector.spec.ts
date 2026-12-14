@@ -21,7 +21,7 @@ describe('visible probability series', () => {
     for (const input of badInputs) {
       const series = new ProbabilitySeries(10000)
       series.observe(input)
-      expect(series.finish(policy).complete).toBe(false)
+      expect(series.finish(policy)).toMatchObject({ complete: false, invalid: true, overflowed: false })
     }
     const missingBytes = new ProbabilitySeries(10000)
     missingBytes.observe(event('ab', [{ top_logprobs: [] }]))
@@ -30,7 +30,7 @@ describe('visible probability series', () => {
     const bounded = new ProbabilitySeries(1)
     bounded.observe(event('large', []))
     bounded.observe(event('ignored', []))
-    expect(bounded.finish(policy)).toMatchObject({ overflowed: true, content: '' })
+    expect(bounded.finish(policy)).toMatchObject({ invalid: false, overflowed: true, content: '' })
   })
 
 

@@ -69,6 +69,10 @@ async function run(fixture: Awaited<ReturnType<typeof setup>>) {
   await fixture.agent.whenIdle()
 }
 
+function checkResult(fixture: Awaited<ReturnType<typeof setup>>) {
+  return fixture.agent.session.snapshotEvents().map(pluginRecordOf).findLast(record => record?.type === 'plugin:probability-guard/check-result')?.data
+}
+
 describe('probability guard with real pi-ai transport and tool executor', () => {
   it('keeps a failed confirmation held when closing its iterator also rejects', async () => {
     const fixture = await setup([frames('printf safe', 1, 'original')])
@@ -81,6 +85,7 @@ describe('probability guard with real pi-ai transport and tool executor', () => 
       },
     })
     await run(fixture)
+    expect(checkResult(fixture)).toMatchObject({ failure: 'stream' })
     expect(fixture.effects()).toBe(0)
     expect(fixture.server.requests).toHaveLength(1)
   })
@@ -112,6 +117,7 @@ describe('probability guard with real pi-ai transport and tool executor', () => 
       }
     })())
     await run(fixture)
+    expect(checkResult(fixture)).toMatchObject({ finish: null, coverage: expect.objectContaining({ complete: true }) })
     expect(fixture.effects()).toBe(0)
     expect(fixture.server.requests).toHaveLength(2)
   })
@@ -122,6 +128,21 @@ describe('probability guard with real pi-ai transport and tool executor', () => 
     fixture.stopFlush()
     await run(fixture)
     expect(fixture.server.requests).toHaveLength(1)
+    expect(checkResult(fixture)).toMatchObject({ failure: 'durability' })
+    expect(fixture.effects()).toBe(0)
+  })
+
+  it('records caller cancellation separately from a confirmation timeout', async () => {
+    const fixture = await setup([frames('printf safe', 1, 'before-cancel')])
+    const controller = new AbortController()
+    fixture.ctx.on('llm/stream', (request, next) => {
+      if (request.tools?.length === 0) controller.abort()
+      return next()
+    })
+    const request = { provider: 'local', model: 'm', sessionId: fixture.agent.id,
+      messages: [createUserMessage({ content: [{ type: 'text', text: 'test' }], source: { kind: 'user' } })], signal: controller.signal }
+    for await (const _chunk of fixture.ctx.llm.stream(request)) { /* Drain the cancelled request. */ }
+    expect(checkResult(fixture)).toMatchObject({ failure: 'cancelled', verdict: 'inconclusive' })
     expect(fixture.effects()).toBe(0)
   })
 
@@ -129,6 +150,7 @@ describe('probability guard with real pi-ai transport and tool executor', () => 
     const fixture = await setup([frames('printf safe', 1, 'original'), frames('printf safe', 1, 'confirmation', 'stop')])
     await run(fixture)
     expect(fixture.server.requests).toHaveLength(2)
+    expect(checkResult(fixture)).toMatchObject({ toolCall: true })
     expect(fixture.effects()).toBe(0)
   })
 
@@ -237,6 +259,7 @@ describe('probability guard with real pi-ai transport and tool executor', () => 
   it.each(['length', 'tool_calls'])('holds an inconclusive confirmation ending %s', async (finish) => {
     const fixture = await setup([frames('printf safe', 1, 'suspect'), frames('printf safe', 1, undefined, finish)])
     await run(fixture)
+    expect(checkResult(fixture)).toMatchObject({ finish: finish === 'length' ? 'max-tokens' : 'tool-calls' })
     expect(fixture.effects()).toBe(0)
     expect(fixture.server.requests).toHaveLength(2)
   })
@@ -298,6 +321,7 @@ describe('probability guard with real pi-ai transport and tool executor', () => 
   it('uses a finite total confirmation deadline and stops without retry on timeout', async () => {
     const fixture = await setup([frames('printf safe', 1, 'timeout'), { events: [], holdOpen: true }], { confirmationTimeoutMs: 30 })
     await run(fixture)
+    expect(checkResult(fixture)).toMatchObject({ failure: 'timeout' })
     expect(fixture.effects()).toBe(0)
     expect(fixture.server.requests.length).toBeLessThanOrEqual(2)
   })

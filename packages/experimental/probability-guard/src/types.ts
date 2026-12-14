@@ -15,6 +15,18 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:probability-guard/check-result': {
       requestSeq: SessionSeq
       verdict: 'confirmed' | 'negative' | 'inconclusive'
+      failure?: 'durability' | 'stream' | 'timeout' | 'cancelled'
+      finish?: string | null
+      toolCall?: boolean
+      coverage?: {
+        complete: boolean
+        invalid: boolean
+        overflowed: boolean
+        visibleTokens: number
+        unattributedTokens: number
+        missingTokens: number
+        unmatchedBytes: number
+      }
     }
     /** Coverage and timing of one response; native tool argument probabilities are never claimed. */
     'plugin:probability-guard/response': {
@@ -28,6 +40,8 @@ declare module '@deepseek-ai/dsh-session/types' {
       missingTokens: number
       unmatchedBytes: number
       complete: boolean
+      invalid?: boolean
+      overflowed?: boolean
     }
   }
 }

@@ -9,9 +9,9 @@ import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-tools'
-import { deadline, MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
+import { deadline, MAX_TIMER_DELAY_MS, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import { ProbabilitySeries } from './detector.ts'
-import type { DetectionPolicy, Candidate } from './detector.ts'
+import type { DetectionPolicy, Candidate, Observation } from './detector.ts'
 import { classifyConfirmation, confirmationRequest } from './confirmation.ts'
 import type { Verdict } from './types.ts'
 
@@ -56,6 +56,10 @@ export const name = 'experimental-probability-guard'
 export const inject = ['llm', 'tools', 'agents', 'sessions']
 
 interface CallDecision { request: GenerateOptions; verdict: Verdict }
+
+function coverage({ visibleTokens, unattributedTokens, missingTokens, unmatchedBytes, invalid, overflowed, complete }: Observation) {
+  return { visibleTokens, unattributedTokens, missingTokens, unmatchedBytes, invalid, overflowed, complete }
+}
 
 /**
  * Register reversible provider observation and final execution checks.
@@ -105,14 +109,18 @@ export function apply(ctx: Context, config: Config): void {
     using _listener = addAbortListener(timeout.signal, () => { aborted.reject(timeout.signal.reason) })
     let verdict: 'confirmed' | 'negative' | 'inconclusive' = 'inconclusive'
     let iterator: AsyncIterator<StreamChunk> | undefined
+    let phase: 'durability' | 'stream' = 'durability'
+    let failure: 'durability' | 'stream' | 'timeout' | 'cancelled' | undefined
+    let finish: string | undefined
+    const assembler = new BlockAssembler()
+    let observed: Observation | undefined
     try {
       timeout.signal.throwIfAborted()
       if (!await Promise.race([ctx.sessions.flush(agent.session), aborted.promise])) {
         throw new Error('probability-guard: confirmation has no Session durability participant')
       }
+      phase = 'stream'
       iterator = ctx.llm.stream(check)[Symbol.asyncIterator]()
-      const assembler = new BlockAssembler()
-      let finish: string | undefined
       while (true) {
         timeout.signal.throwIfAborted()
         const item = await Promise.race([iterator.next(), aborted.promise])
@@ -120,13 +128,15 @@ export function apply(ctx: Context, config: Config): void {
         assembler.push(item.value)
         if (item.value.type === 'finish') finish = item.value.reason.kind
       }
+      observed = series.finish(config)
       if (!assembler.blocks().some(block => block.type === 'tool-call')) {
         verdict = classifyConfirmation(
-          candidate, executions, series.finish(config), finish, config.minExecutionChars,
+          candidate, executions, observed, finish, config.minExecutionChars,
         )
       }
     } catch (_inconclusiveConfirmation) {
-      // Timeout, cancellation, transport, and durability failures hold this execution.
+      if (timeoutOf(timeout.signal, 'PROBABILITY_CONFIRMATION_TIMEOUT')) failure = 'timeout'
+      else failure = timeout.signal.aborted ? 'cancelled' : phase
       verdict = 'inconclusive'
     } finally {
       owner.abort('confirmation settled')
@@ -135,7 +145,11 @@ export function apply(ctx: Context, config: Config): void {
         void iterator.return().catch((_cleanupFailure: unknown) => { /* Adapter cancellation owns the abandoned read. */ })
       }
     }
-    appendPluginRecord(agent.session, 'plugin:probability-guard/check-result', { requestSeq: seq, verdict })
+    appendPluginRecord(agent.session, 'plugin:probability-guard/check-result', {
+      requestSeq: seq, verdict, finish: finish ?? null, toolCall: assembler.blocks().some(block => block.type === 'tool-call'),
+      ...failure === undefined ? {} : { failure },
+      ...phase === 'stream' ? { coverage: coverage(observed ?? series.finish(config)) } : {},
+    })
     return verdict
   }
 
@@ -207,8 +221,7 @@ export function apply(ctx: Context, config: Config): void {
       }
       appendPluginRecord(agent.session, 'plugin:probability-guard/response', { callIds: [...calls.keys()], verdict,
         candidates: observed.candidates.length, checks, durationMs: performance.now() - started,
-        visibleTokens: observed.visibleTokens, unattributedTokens: observed.unattributedTokens,
-        missingTokens: observed.missingTokens, unmatchedBytes: observed.unmatchedBytes, complete: observed.complete })
+        ...coverage(observed) })
       if (config.mode === 'enforce' && verdict !== 'allow') agent.cancel({ kind: 'hook', reason: 'probability-guard: ' + verdict + '; current run stopped before tool execution.' })
       if (finish !== undefined) yield finish
     } finally { active.delete(request) }

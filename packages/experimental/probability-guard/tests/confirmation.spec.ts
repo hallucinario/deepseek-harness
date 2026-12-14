@@ -5,7 +5,7 @@ import type { Observation } from '../src/detector.ts'
 
 function observed(content: string, high = content): Observation {
   return { content, candidates: [{ channel: 'content', text: high, tokens: 4 }], complete: true,
-    visibleTokens: 4, unattributedTokens: 0, missingTokens: 0, unmatchedBytes: 0, overflowed: false }
+    visibleTokens: 4, unattributedTokens: 0, missingTokens: 0, unmatchedBytes: 0, overflowed: false, invalid: false }
 }
 const candidate = { channel: 'reasoning' as const, text: 'printf safe', tokens: 4 }
 
